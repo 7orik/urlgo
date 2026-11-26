@@ -62,7 +62,7 @@ class VisitorCountry
             && ($type === null || (is_string($type) && strtolower(trim($type)) !== 'hosting'));
     }
 
-    private function publicIp(?string $ip): ?string
+    public static function normalizeIp(?string $ip): ?string
     {
         if ($ip === null || !filter_var($ip, FILTER_VALIDATE_IP)) {
             return null;
@@ -72,7 +72,16 @@ class VisitorCountry
         if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10)."\xff\xff") {
             $packed = substr($packed, 12);
         }
-        $ip = inet_ntop($packed);
+        return inet_ntop($packed);
+    }
+
+    private function publicIp(?string $ip): ?string
+    {
+        $ip = self::normalizeIp($ip);
+        if ($ip === null) {
+            return null;
+        }
+
         $publicFlags = defined('FILTER_FLAG_GLOBAL_RANGE')
             ? constant('FILTER_FLAG_GLOBAL_RANGE')
             : FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;

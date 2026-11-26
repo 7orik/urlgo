@@ -43,6 +43,7 @@
                             <th scope="col">来源</th>
                             <th scope="col">国家</th>
                             <th scope="col">IP 主机名</th>
+                            <th scope="col">最近跳转到</th>
                             <th scope="col">网络标记</th>
                             <th scope="col">匿名服务（anonymous）</th>
                             <th scope="col">查询时间</th>
@@ -57,10 +58,11 @@
                                 $anonymousExtra = is_array($anonymous) ? array_diff_key($anonymous, $anonymousFlags) : [];
                             @endphp
                             <tr>
-                                <td>{{ $profile->ip }}</td>
+                                <td><a href="{{ admin_url('visitor-ip-profiles').'?'.http_build_query(['ip' => $profile->ip]).'#redirect-history' }}">{{ $profile->ip }}</a></td>
                                 <td>{{ $sources[$profile->source] ?? $profile->source }}</td>
                                 <td>{{ $profile->country_code }}</td>
                                 <td>{{ $profile->hostname ?? '—' }}</td>
+                                <td class="text-break">{{ $profile->target_url ?? $profile->latest_destination ?? '—' }}</td>
                                 <td>
                                     <ul class="list-unstyled mb-0">
                                         @foreach ($networkFlags as $flag => $label)
@@ -107,12 +109,41 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="9">没有匹配的识别记录。</td></tr>
+                            <tr><td colspan="10">没有匹配的识别记录。</td></tr>
                         @endforelse
                     </tbody>
                 </table>
             </div>
             {{ $profiles->links('pagination::bootstrap-4') }}
+
+            <h5 id="redirect-history" class="mt-4">跳转明细</h5>
+            <div class="table-responsive">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th scope="col">IP 地址</th>
+                            <th scope="col">入口域名</th>
+                            <th scope="col">跳转目标域名</th>
+                            <th scope="col">渠道</th>
+                            <th scope="col">跳转时间</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse ($visits as $visit)
+                            <tr>
+                                <td>{{ $visit->ip ?? '—' }}</td>
+                                <td>{{ $visit->entry_hostname ?? '—' }}</td>
+                                <td>{{ $visit->hostname }}</td>
+                                <td>{{ ['original' => '原域名', 'split' => '分流域名'][$visit->channel] ?? '—' }}</td>
+                                <td>{{ $visit->redirected_at }}</td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="5">没有匹配的跳转记录。</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+            {{ $visits->fragment('redirect-history')->links('pagination::bootstrap-4') }}
         @endif
     </div>
 </div>

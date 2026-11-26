@@ -19,11 +19,11 @@ class RedirectController extends Controller
         $ip = $request->ip();
         $eligible = $visitorCountry->allowsBrazilSplit($ip);
         $host = RedirectDomain::normalizeHostname($request->getHost());
-        $domain = $host === null ? null : RedirectDomain::where('hostname', $host)->where('enabled', true)->first();
-        [$destination, $channel] = $domain?->destination($eligible) ?? [null, null];
+        $domain = $host === null ? null : RedirectDomain::where('hostname', $host)->first();
+        [$destination, $channel] = $domain?->enabled ? $domain->destination($eligible) : [null, null];
 
         if ($request->isMethod('GET')) {
-            $this->recordVisit($ip, $host, $destination, $channel);
+            $this->recordVisit($ip, $domain?->hostname, $destination, $channel);
         }
 
         return $destination === null
@@ -39,6 +39,9 @@ class RedirectController extends Controller
         try {
             DB::transaction(function () use ($hour, $ip, $host, $destination, $channel, $visitedAt) {
                 $this->increment($hour, 'entry', '');
+                if ($host !== null) {
+                    $this->increment($hour, 'entry_host', $host);
+                }
                 if ($destination !== null) {
                     $this->increment($hour, 'hostname', $destination);
                     DB::insert(

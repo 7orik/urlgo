@@ -53,6 +53,7 @@ class VisitorCountryTest extends TestCase
     {
         return [
             'both Brazil and clean' => ['BR', [], true],
+            'mobile network is eligible when risk checks pass' => ['BR', ['is_mobile' => true], true],
             'local country differs' => ['US', [], false],
             'local country unavailable' => [null, [], false],
             'IPinfo country differs' => ['BR', ['country_code' => 'US'], false],

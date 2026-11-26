@@ -42,8 +42,8 @@
 
 1. 使用 Laravel 解析访客 IP。部署 CDN 或反向代理时，配置可信代理并保留入口 Host。私有、保留或无效地址走原域名。
 2. 优先读取本地来源的有效缓存，缺失时查询 GeoLite2。数据库默认位于 `resources/GeoLite2-Country.mmdb`，可通过 `GEOLITE2_COUNTRY_PATH` 覆盖。
-3. 本地识别为巴西后，再读取 IPinfo Max 专用缓存，缺失时查询 Max。通过 `IPINFO_TOKEN` 配置凭据，`IPINFO_PLAN` 默认为 `max`。认证失败、超时、限流或无法得到有效响应时走原域名。
-4. IPinfo 必须判定为巴西，且匿名、VPN、代理、Tor、Relay、住宅代理、Hosting、Anycast 风险标记均为 `false`。标记缺失、命中风险或 ASN 类型为 `hosting` 时走原域名。移动网络标记不参与分流资格判断。
+3. 本地识别为巴西后，再读取 IPinfo Max 专用缓存，缺失时查询 Max。通过 `IPINFO_TOKEN` 配置主凭据，`IPINFO_PLAN` 默认为 `max`。Max 返回 HTTP 401 或 403 且设置了 `IPINFO_FALLBACK_TOKEN` 时，使用 Lite 查询国家，60 秒后重新尝试 Max。Max 和 Lite 的缓存按来源区分。
+4. Max 必须判定为巴西，且匿名、VPN、代理、Tor、Relay、住宅代理、Hosting、Anycast 风险标记均为 `false`。标记缺失、命中风险或 ASN 类型为 `hosting` 时走原域名。Lite 备用模式只有国家判定，GeoLite2 和 Lite 均为巴西时允许参与权重分流。超时、限流或其他 Max 错误走原域名。
 5. 用内置的 [Public Suffix List](https://publicsuffix.org/list/) 从请求 Host 提取可注册主域名，再读取入口配置。同一主域名下的子域名共用配置和入口统计。通过识别和检查后，按原域名权重决定渠道。例如权重 70 时，预计 70% 走原域名，30% 由分流域名均分。权重 100 时直接走原域名。
 6. 选中目标后返回带 `Cache-Control: no-store` 的 `302`。主域名未登记时跳转到 `https://google.com`，已禁用的入口返回 `404`。目标等于当前请求 Host 时返回 `404`，防止自跳转。
 

@@ -15,7 +15,12 @@ class VisitorCountryTest extends TestCase
         array $overrides,
         bool $allowed
     ): void {
-        config(['redirect.ipinfo_plan' => 'max', 'redirect.ipinfo_token' => null]);
+        config([
+            'redirect.ipinfo_plan' => 'max',
+            'redirect.ipinfo_token' => null,
+            'redirect.ipinfo_fallback_token' => 'lite-token',
+        ]);
+        Http::fake();
         $anonymous = array_fill_keys(['is_vpn', 'is_proxy', 'is_tor', 'is_relay', 'is_res_proxy'], false);
         $localRow = $localCountry === null ? null : (object) [
             'country_code' => $localCountry,
@@ -41,6 +46,7 @@ class VisitorCountryTest extends TestCase
         }
 
         $this->assertSame($allowed, app(VisitorCountry::class)->allowsBrazilSplit('8.8.8.8'));
+        Http::assertNothingSent();
     }
 
     public static function riskCases(): array
@@ -60,7 +66,11 @@ class VisitorCountryTest extends TestCase
 
     public function test_ipinfo_failure_denies_split(): void
     {
-        config(['redirect.ipinfo_plan' => 'max', 'redirect.ipinfo_token' => 'test-token']);
+        config([
+            'redirect.ipinfo_plan' => 'max',
+            'redirect.ipinfo_token' => 'test-token',
+            'redirect.ipinfo_fallback_token' => 'lite-token',
+        ]);
         $service = $this->getMockBuilder(VisitorCountry::class)->onlyMethods(['localCountry'])->getMock();
         $service->expects($this->once())->method('localCountry')->willReturn('BR');
         DB::shouldReceive('table->whereRaw->where->where->first')->once()->andReturnNull();
@@ -68,5 +78,48 @@ class VisitorCountryTest extends TestCase
 
         $this->assertFalse($service->allowsBrazilSplit('8.8.8.8'));
         Http::assertSentCount(1);
+    }
+
+    /** @dataProvider liteFallbackCases */
+    public function test_lite_fallback_requires_max_access_denial_and_brazil(
+        int $maxStatus,
+        string $liteCountry,
+        bool $allowed
+    ): void {
+        config([
+            'redirect.ipinfo_plan' => 'max',
+            'redirect.ipinfo_token' => 'max-token',
+            'redirect.ipinfo_fallback_token' => 'lite-token',
+        ]);
+        $service = $this->getMockBuilder(VisitorCountry::class)->onlyMethods(['localCountry'])->getMock();
+        $service->expects($this->exactly(2))->method('localCountry')->willReturn('BR');
+        DB::shouldReceive('table->whereRaw->where->where->first')->times(4)->andReturnNull();
+        DB::shouldReceive('raw')->twice()->andReturn('ip');
+        DB::shouldReceive('table->upsert')->twice()->withArgs(
+            fn (array $profile) => $profile['source'] === 'ipinfo_lite' && $profile['country_code'] === $liteCountry
+        );
+        Http::fake([
+            'https://api.ipinfo.io/lookup/*' => Http::response([], $maxStatus),
+            'https://api.ipinfo.io/lite/*' => Http::response(['country_code' => $liteCountry]),
+        ]);
+
+        $this->assertSame($allowed, $service->allowsBrazilSplit('8.8.8.8'));
+        $this->assertSame($allowed, $service->allowsBrazilSplit('1.1.1.1'));
+
+        Http::assertSentCount(3);
+        $requests = Http::recorded()->map(fn ($pair) => $pair[0])->all();
+        $this->assertSame('https://api.ipinfo.io/lookup/8.8.8.8', $requests[0]->url());
+        $this->assertTrue($requests[0]->hasHeader('Authorization', 'Bearer max-token'));
+        $this->assertSame('https://api.ipinfo.io/lite/8.8.8.8', $requests[1]->url());
+        $this->assertTrue($requests[1]->hasHeader('Authorization', 'Bearer lite-token'));
+        $this->assertSame('https://api.ipinfo.io/lite/1.1.1.1', $requests[2]->url());
+    }
+
+    public static function liteFallbackCases(): array
+    {
+        return [
+            'unauthorized Max and Brazilian Lite' => [401, 'BR', true],
+            'forbidden Max and non-Brazilian Lite' => [403, 'US', false],
+        ];
     }
 }

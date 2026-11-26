@@ -3,11 +3,11 @@
 namespace App\Services;
 
 use GeoIp2\Database\Reader;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use ipinfo\ipinfo\IPinfoLite;
 use Throwable;
 
 class VisitorCountry
@@ -20,8 +20,12 @@ class VisitorCountry
         }
 
         $source = config('redirect.ipinfo_plan') === 'max' ? 'ipinfo_max' : 'ipinfo_lite';
+        [$profile, $maxDenied] = $this->ipinfoProfile($ip, $source, config('redirect.ipinfo_token'));
+        if ($maxDenied) {
+            $profile = $this->liteFallbackProfile($ip);
+        }
 
-        return $this->ipinfoProfile($ip, $source)['country_code'] ?? $this->localCountry($ip);
+        return $profile['country_code'] ?? $this->localCountry($ip);
     }
 
     public function allowsBrazilSplit(?string $ip): bool
@@ -31,7 +35,11 @@ class VisitorCountry
             return false;
         }
 
-        $profile = $this->ipinfoProfile($ip, 'ipinfo_max');
+        [$profile, $maxDenied] = $this->ipinfoProfile($ip, 'ipinfo_max', config('redirect.ipinfo_token'));
+        if ($maxDenied) {
+            return ($this->liteFallbackProfile($ip)['country_code'] ?? null) === 'BR';
+        }
+
         if (($profile['country_code'] ?? null) !== 'BR') {
             return false;
         }
@@ -76,37 +84,64 @@ class VisitorCountry
         return $ip;
     }
 
-    private function ipinfoProfile(string $ip, string $source): ?array
+    private function liteFallbackProfile(string $ip): ?array
+    {
+        $token = config('redirect.ipinfo_fallback_token');
+        if (!$token) {
+            return null;
+        }
+
+        [$profile] = $this->ipinfoProfile($ip, 'ipinfo_lite', $token);
+
+        return $profile;
+    }
+
+    /** @return array{0: ?array, 1: bool} Profile and whether Max denied access. */
+    private function ipinfoProfile(string $ip, string $source, ?string $token): array
     {
         $ipHex = bin2hex(inet_pton($ip));
         $profile = $this->cached($ipHex, $source);
         if ($profile !== null) {
-            return $profile;
+            return [$profile, false];
         }
 
-        $token = config('redirect.ipinfo_token');
-        $failureKey = 'redirect:lookup-failed:'.$source.':'.$ipHex;
-        if ($token && !$this->isSuppressed($failureKey)) {
+        if (!$token) {
+            return [null, false];
+        }
+
+        $tokenId = hash('sha256', $token);
+        $maxAuthKey = 'redirect:ipinfo-max-access-denied:'.$tokenId;
+        if ($source === 'ipinfo_max' && $this->isSuppressed($maxAuthKey)) {
+            return [null, true];
+        }
+
+        $failureKey = 'redirect:lookup-failed:'.$source.':'.$tokenId.':'.$ipHex;
+        if (!$this->isSuppressed($failureKey)) {
+            $maxDenied = false;
             try {
                 $profile = $this->lookupIpinfo($ip, $source, $token);
                 if ($profile !== null) {
                     $this->store($ipHex, $source, $profile);
 
-                    return $profile;
+                    return [$profile, false];
                 }
                 Log::warning('IPinfo response did not contain a valid country code', ['source' => $source]);
             } catch (Throwable $exception) {
+                $maxDenied = $source === 'ipinfo_max' && $exception instanceof RequestException
+                    && in_array($exception->response->status(), [401, 403], true);
                 Log::warning('IPinfo lookup failed', ['source' => $source, 'type' => get_class($exception)]);
             }
 
             try {
-                Cache::put($failureKey, true, config('redirect.failure_ttl_seconds'));
+                Cache::put($maxDenied ? $maxAuthKey : $failureKey, true, config('redirect.failure_ttl_seconds'));
             } catch (Throwable $exception) {
                 report($exception);
             }
+
+            return [null, $maxDenied];
         }
 
-        return null;
+        return [null, false];
     }
 
     protected function localCountry(string $ip): ?string
@@ -197,13 +232,11 @@ class VisitorCountry
 
     protected function lookupIpinfo(string $ip, string $source, string $token): ?array
     {
+        $endpoint = $source === 'ipinfo_lite' ? 'lite' : 'lookup';
+        $response = Http::withToken($token)->acceptJson()->connectTimeout(0.5)->timeout(1)
+            ->withoutRedirecting()->get('https://api.ipinfo.io/'.$endpoint.'/'.$ip)->throw();
         if ($source === 'ipinfo_lite') {
-            $lite = new IPinfoLite($token, [
-                'timeout' => 1.0,
-                'cache_disabled' => true,
-                'guzzle_opts' => ['connect_timeout' => 0.5, 'allow_redirects' => false],
-            ]);
-            $data = $lite->getRequestDetails($ip);
+            $data = $response->json();
             $country = $this->countryCode($data['country_code'] ?? null);
 
             return $country === null ? null : [
@@ -213,8 +246,7 @@ class VisitorCountry
             ];
         }
 
-        $data = Http::withToken($token)->acceptJson()->connectTimeout(0.5)->timeout(1)
-            ->withoutRedirecting()->get('https://api.ipinfo.io/lookup/'.$ip)->throw()->object();
+        $data = $response->object();
         if (!is_object($data) || (isset($data->as) && !is_object($data->as))) {
             return null;
         }

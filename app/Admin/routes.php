@@ -15,10 +15,11 @@ Route::group([
     $router->get('/', 'HomeController@index');
 
     $router->middleware('admin.permission:check,redirect-config')->group(function (Router $router) {
-        $router->resource('redirect-targets', 'RedirectTargetController')->except('show');
-        $router->resource('redirect-rules', 'RedirectRuleController')->except('show');
+        $router->resource('redirect-domains', 'RedirectDomainController')->except('show');
     });
     $router->get('redirect-reports', 'RedirectReportController@index')
         ->middleware('admin.permission:check,redirect-reports');
+    $router->get('visitor-ip-profiles', 'VisitorIpProfileController@index')
+        ->middleware('admin.permission:check,visitor-ip-profiles');
 
 });

@@ -14,6 +14,48 @@ class VisitorCountry
 {
     public function resolve(?string $ip): ?string
     {
+        $ip = $this->publicIp($ip);
+        if ($ip === null) {
+            return null;
+        }
+
+        $source = config('redirect.ipinfo_plan') === 'max' ? 'ipinfo_max' : 'ipinfo_lite';
+
+        return $this->ipinfoProfile($ip, $source)['country_code'] ?? $this->localCountry($ip);
+    }
+
+    public function allowsBrazilSplit(?string $ip): bool
+    {
+        $ip = $this->publicIp($ip);
+        if ($ip === null || config('redirect.ipinfo_plan') !== 'max' || $this->localCountry($ip) !== 'BR') {
+            return false;
+        }
+
+        $profile = $this->ipinfoProfile($ip, 'ipinfo_max');
+        if (($profile['country_code'] ?? null) !== 'BR') {
+            return false;
+        }
+
+        foreach (['is_anonymous', 'is_hosting', 'is_anycast'] as $flag) {
+            if (($profile[$flag] ?? null) !== false) {
+                return false;
+            }
+        }
+        foreach (['is_vpn', 'is_proxy', 'is_tor', 'is_relay', 'is_res_proxy'] as $flag) {
+            if (($profile['anonymous']->$flag ?? null) !== false) {
+                return false;
+            }
+        }
+
+        $asn = $profile['asn'] ?? null;
+        $type = $asn->type ?? null;
+
+        return ($asn === null || is_object($asn))
+            && ($type === null || (is_string($type) && strtolower(trim($type)) !== 'hosting'));
+    }
+
+    private function publicIp(?string $ip): ?string
+    {
         if ($ip === null || !filter_var($ip, FILTER_VALIDATE_IP)) {
             return null;
         }
@@ -31,11 +73,15 @@ class VisitorCountry
             return null;
         }
 
-        $source = config('redirect.ipinfo_plan') === 'max' ? 'ipinfo_max' : 'ipinfo_lite';
-        $ipHex = bin2hex($packed);
-        $country = $this->cached($ipHex, $source);
-        if ($country !== null) {
-            return $country;
+        return $ip;
+    }
+
+    private function ipinfoProfile(string $ip, string $source): ?array
+    {
+        $ipHex = bin2hex(inet_pton($ip));
+        $profile = $this->cached($ipHex, $source);
+        if ($profile !== null) {
+            return $profile;
         }
 
         $token = config('redirect.ipinfo_token');
@@ -44,7 +90,9 @@ class VisitorCountry
             try {
                 $profile = $this->lookupIpinfo($ip, $source, $token);
                 if ($profile !== null) {
-                    return $this->store($ipHex, $source, $profile);
+                    $this->store($ipHex, $source, $profile);
+
+                    return $profile;
                 }
                 Log::warning('IPinfo response did not contain a valid country code', ['source' => $source]);
             } catch (Throwable $exception) {
@@ -58,7 +106,13 @@ class VisitorCountry
             }
         }
 
-        $country = $this->cached($ipHex, 'geolite2');
+        return null;
+    }
+
+    protected function localCountry(string $ip): ?string
+    {
+        $ipHex = bin2hex(inet_pton($ip));
+        $country = $this->cached($ipHex, 'geolite2')['country_code'] ?? null;
         if ($country !== null) {
             return $country;
         }
@@ -76,7 +130,7 @@ class VisitorCountry
                 $record = $reader->country($ip);
                 $country = $this->countryCode($record->country->isoCode ?? null);
                 if ($country !== null) {
-                    return $this->store($ipHex, 'geolite2', [
+                    $this->store($ipHex, 'geolite2', [
                         'country_code' => $country,
                         'geo' => array_filter([
                             'country_code' => $country,
@@ -85,6 +139,8 @@ class VisitorCountry
                             'continent_code' => $record->continent->code ?? null,
                         ]),
                     ]);
+
+                    return $country;
                 }
                 Log::warning('GeoLite2 record has no country code', ['source' => 'geolite2']);
             } finally {
@@ -108,12 +164,30 @@ class VisitorCountry
         }
     }
 
-    private function cached(string $ipHex, string $source): ?string
+    private function cached(string $ipHex, string $source): ?array
     {
         try {
-            return DB::table('visitor_ip_profiles')
+            $row = DB::table('visitor_ip_profiles')
                 ->whereRaw('ip_address = UNHEX(?)', [$ipHex])
-                ->where('source', $source)->where('expires_at', '>', now())->value('country_code');
+                ->where('source', $source)->where('expires_at', '>', now())
+                ->first(['country_code', 'anonymous', 'asn', 'is_anonymous', 'is_hosting', 'is_anycast']);
+            if ($row === null) {
+                return null;
+            }
+
+            $profile = (array) $row;
+            foreach (['anonymous', 'asn'] as $column) {
+                $profile[$column] = $row->$column === null ? null : json_decode($row->$column, false, 512, JSON_THROW_ON_ERROR);
+            }
+            foreach (['is_anonymous', 'is_hosting', 'is_anycast'] as $flag) {
+                $profile[$flag] = match ($row->$flag) {
+                    0, '0', false => false,
+                    1, '1', true => true,
+                    default => null,
+                };
+            }
+
+            return $profile;
         } catch (Throwable $exception) {
             report($exception);
 
@@ -141,6 +215,9 @@ class VisitorCountry
 
         $data = Http::withToken($token)->acceptJson()->connectTimeout(0.5)->timeout(1)
             ->withoutRedirecting()->get('https://api.ipinfo.io/lookup/'.$ip)->throw()->object();
+        if (!is_object($data) || (isset($data->as) && !is_object($data->as))) {
+            return null;
+        }
         $country = $this->countryCode($data->geo->country_code ?? null);
         if ($country === null) {
             return null;
@@ -164,7 +241,7 @@ class VisitorCountry
             ? strtoupper($value) : null;
     }
 
-    private function store(string $ipHex, string $source, array $profile): string
+    private function store(string $ipHex, string $source, array $profile): void
     {
         try {
             foreach (['geo', 'asn', 'mobile', 'anonymous', 'place'] as $column) {
@@ -182,7 +259,5 @@ class VisitorCountry
         } catch (Throwable $exception) {
             report($exception);
         }
-
-        return $profile['country_code'];
     }
 }

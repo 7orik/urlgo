@@ -2,6 +2,7 @@
 
 namespace App\Admin\Controllers;
 
+use App\Models\RedirectDomain;
 use Dcat\Admin\Layout\Content;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -36,9 +37,10 @@ class RedirectReportController
             }
         }
 
+        $configuredHosts = RedirectDomain::get(['original_domain', 'split_domains'])
+            ->flatMap(fn (RedirectDomain $domain) => [$domain->original_domain, ...$domain->split_domains]);
         $hosts = DB::table('redirect_hourly_stats')->where('dimension', 'hostname')->distinct()
-            ->select('identifier')->union(DB::table('redirect_targets')->select('hostname'))
-            ->orderBy('identifier')->pluck('identifier');
+            ->pluck('identifier')->merge($configuredHosts)->unique()->sort()->values();
 
         return $content->header('访问统计')->body(view('admin.redirect-report', compact('rows', 'input', 'hosts', 'error')));
     }

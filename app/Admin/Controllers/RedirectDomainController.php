@@ -3,6 +3,7 @@
 namespace App\Admin\Controllers;
 
 use App\Models\RedirectDomain;
+use App\Services\RegistrableDomain;
 use Dcat\Admin\Form;
 use Dcat\Admin\Grid;
 use Dcat\Admin\Http\Controllers\AdminController;
@@ -30,7 +31,7 @@ class RedirectDomainController extends AdminController
     protected function form()
     {
         return Form::make(new RedirectDomain(), function (Form $form) {
-            $form->text('hostname', '域名')->placeholder('y1.com');
+            $form->text('hostname', '域名')->placeholder('y1.com')->help('填写可注册主域名，子域名共用这条配置。');
             $form->text('original_domain', '原域名')->placeholder('www.y1.com');
             $form->tags('split_domains', '分流域名')->help('输入域名后按回车添加。');
             $form->number('original_weight', '原域名权重')->min(0)->max(100)->default(100)
@@ -53,7 +54,11 @@ class RedirectDomainController extends AdminController
                 }
 
                 $validator = Validator::make($input, [
-                    'hostname' => ['bail', 'required', $unique],
+                    'hostname' => ['bail', 'required', function ($attribute, $value, $fail) {
+                        if (RegistrableDomain::fromHost($value) !== $value) {
+                            $fail('请填写可注册主域名，例如 y1.com 或 example.co.uk。');
+                        }
+                    }, $unique],
                     'original_domain' => ['bail', 'required', 'different:hostname'],
                     'split_domains' => ['array', Rule::requiredIf(fn () => (int) ($input['original_weight'] ?? 100) < 100)],
                     'split_domains.*' => ['required', 'distinct', 'different:hostname,original_domain'],

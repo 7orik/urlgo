@@ -2,22 +2,12 @@
 
 namespace Tests\Feature;
 
-// use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    /**
-     * A basic test example.
-     *
-     * @return void
-     */
-    public function test_the_application_returns_a_successful_response()
+    public function test_localhost_without_an_entry_domain_redirects_to_google(): void
     {
-        config(['redirect.enabled' => false]);
-
-        $response = $this->get('/');
-
-        $response->assertStatus(200);
+        $this->call('HEAD', 'http://localhost/')->assertRedirect('https://google.com');
     }
 }

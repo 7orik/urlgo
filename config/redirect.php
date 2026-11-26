@@ -1,7 +1,6 @@
 <?php
 
 return [
-    'enabled' => env('REDIRECT_ENABLED', false),
     'trusted_proxies' => array_values(array_filter(array_map('trim', explode(',', env('REDIRECT_TRUSTED_PROXIES', ''))))),
     'ipinfo_token' => env('IPINFO_TOKEN'),
     'ipinfo_plan' => env('IPINFO_PLAN', 'max'),

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\RedirectDomain;
+use App\Services\RegistrableDomain;
 use App\Services\VisitorCountry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,15 +13,18 @@ class RedirectController extends Controller
 {
     public function __invoke(Request $request, VisitorCountry $visitorCountry)
     {
-        if (!config('redirect.enabled')) {
-            return view('welcome');
-        }
-
         $ip = $request->ip();
-        $eligible = $visitorCountry->allowsBrazilSplit($ip);
-        $host = RedirectDomain::normalizeHostname($request->getHost());
-        $domain = $host === null ? null : RedirectDomain::where('hostname', $host)->first();
-        [$destination, $channel] = $domain?->enabled ? $domain->destination($eligible) : [null, null];
+        $requestHost = RedirectDomain::normalizeHostname($request->getHost());
+        $hostname = $requestHost === null ? null : RegistrableDomain::fromHost($requestHost);
+        $domain = $hostname === null ? null : RedirectDomain::where('hostname', $hostname)->first();
+        [$destination, $channel] = match (true) {
+            $domain === null => ['google.com', null],
+            $domain->enabled => $domain->destination($visitorCountry->allowsBrazilSplit($ip)),
+            default => [null, null],
+        };
+        if ($destination === $requestHost) {
+            [$destination, $channel] = [null, null];
+        }
 
         if ($request->isMethod('GET')) {
             $this->recordVisit($ip, $domain?->hostname, $destination, $channel);

@@ -49,7 +49,8 @@ class RedirectReportController
         $domains = RedirectDomain::get(['hostname', 'original_domain', 'split_domains']);
         $entryHosts = DB::table('redirect_hourly_stats')->where('dimension', 'entry_host')->distinct()
             ->pluck('identifier')->merge($domains->pluck('hostname'))->unique()->sort()->values();
-        $configuredHosts = $domains->flatMap(fn (RedirectDomain $domain) => [$domain->original_domain, ...$domain->split_domains]);
+        $configuredHosts = $domains->flatMap(fn (RedirectDomain $domain) => [$domain->original_domain, ...$domain->split_domains])
+            ->map([RedirectDomain::class, 'destinationHostname']);
         $hosts = DB::table('redirect_hourly_stats')->where('dimension', 'hostname')->distinct()
             ->pluck('identifier')->merge($configuredHosts)->unique()->sort()->values();
 

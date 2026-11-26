@@ -32,11 +32,12 @@ class RedirectDomainController extends AdminController
     {
         return Form::make(new RedirectDomain(), function (Form $form) {
             $form->text('hostname', '域名')->placeholder('y1.com')->help('填写可注册主域名，子域名共用这条配置。');
-            $form->text('original_domain', '原域名')->placeholder('www.y1.com');
+            $form->text('original_domain', '原域名')->placeholder('www.y1.com?ch=137394')
+                ->help('可带查询参数，无需填写 https://。');
             $form->textarea('split_domains', '分流域名')->rows(4)
                 ->customFormat(fn ($value) => is_array($value) ? implode("\n", $value) : $value)
-                ->placeholder("go1.y1.com\ngo2.y1.com")
-                ->help('每行填写一个域名，也可以用逗号或分号分隔。');
+                ->placeholder("go1.y1.com?ch=137394\ngo2.y1.com")
+                ->help('每行填写一个目标，可带查询参数。多个纯域名也可用逗号或分号分隔。');
             $form->number('original_weight', '原域名权重')->min(0)->max(100)->default(100)
                 ->help('设为 100 时全部跳转到原域名。剩余权重由各分流域名均分。');
             $form->switch('enabled', '启用')->default(1);
@@ -44,18 +45,26 @@ class RedirectDomainController extends AdminController
 
             $form->saving(function (Form $form) {
                 $input = $form->input();
-                $normalize = fn ($domain) => is_string($domain) ? RedirectDomain::normalizeHostname($domain) : null;
-                $input['hostname'] = $normalize($input['hostname'] ?? null);
-                $input['original_domain'] = $normalize($input['original_domain'] ?? null);
+                $hostname = $input['hostname'] ?? null;
+                $normalizeDestination = fn ($value) => is_string($value) ? RedirectDomain::normalizeDestination($value) : null;
+                $input['hostname'] = is_string($hostname) ? RedirectDomain::normalizeHostname($hostname) : null;
+                $input['original_domain'] = $normalizeDestination($input['original_domain'] ?? null);
+                $originalHost = $input['original_domain'] === null
+                    ? null : RedirectDomain::destinationHostname($input['original_domain']);
                 $domains = $input['split_domains'] ?? [];
                 if (is_string($domains)) {
-                    $domains = preg_split('/[\s,;，；]+/u', $domains, -1, PREG_SPLIT_NO_EMPTY);
+                    $lines = preg_split('/\r\n|\r|\n/', $domains);
+                    $domains = [];
+                    foreach ($lines as $line) {
+                        $items = str_contains($line, '?') ? [$line] : preg_split('/[\s,;]+/', str_replace(['，', '；'], ',', $line));
+                        array_push($domains, ...$items);
+                    }
                 }
                 if (is_array($domains)) {
                     $domains = array_filter($domains, fn ($domain) => $domain !== null
                         && (!is_string($domain) || trim($domain) !== ''));
                 }
-                $input['split_domains'] = is_array($domains) ? array_values(array_map($normalize, $domains)) : null;
+                $input['split_domains'] = is_array($domains) ? array_values(array_map($normalizeDestination, $domains)) : null;
                 $input['enabled'] ??= 0;
 
                 $unique = Rule::unique('redirect_domains', 'hostname');
@@ -69,14 +78,23 @@ class RedirectDomainController extends AdminController
                             $fail('请填写可注册主域名，例如 y1.com 或 example.co.uk。');
                         }
                     }, $unique],
-                    'original_domain' => ['bail', 'required', 'different:hostname'],
+                    'original_domain' => ['bail', 'required', function ($attribute, $value, $fail) use ($input, $originalHost) {
+                        if ($originalHost === $input['hostname']) {
+                            $fail('原域名须与入口域名不同。');
+                        }
+                    }],
                     'split_domains' => ['array', Rule::requiredIf(fn () => (int) ($input['original_weight'] ?? 100) < 100)],
-                    'split_domains.*' => ['required', 'distinct', 'different:hostname,original_domain'],
+                    'split_domains.*' => ['bail', 'required', 'distinct', function ($attribute, $value, $fail) use ($input, $originalHost) {
+                        if (in_array(RedirectDomain::destinationHostname($value), [$input['hostname'], $originalHost], true)) {
+                            $fail('分流目标的域名须与入口域名和原域名不同。');
+                        }
+                    }],
                     'original_weight' => 'required|integer|between:0,100',
                     'enabled' => 'required|boolean',
                 ], [
+                    'original_domain.required' => '请填写有效的原域名，例如 www.y1.com?ch=137394。',
                     'split_domains.required' => '原域名权重低于 100 时，请至少填写一个分流域名。',
-                    'split_domains.*.required' => '请填写有效的分流域名，例如 go1.y1.com。',
+                    'split_domains.*.required' => '请填写有效的分流域名，例如 go1.y1.com?ch=137394。',
                 ], [
                     'hostname' => '域名',
                     'original_domain' => '原域名',

@@ -22,12 +22,13 @@ class RedirectController extends Controller
             $domain->enabled => $domain->destination($visitorCountry->allowsBrazilSplit($ip)),
             default => [null, null],
         };
-        if ($destination === $requestHost) {
-            [$destination, $channel] = [null, null];
+        $destinationHost = $destination === null ? null : RedirectDomain::destinationHostname($destination);
+        if ($destinationHost !== null && $destinationHost === $requestHost) {
+            [$destination, $destinationHost, $channel] = [null, null, null];
         }
 
         if ($request->isMethod('GET')) {
-            $this->recordVisit($ip, $domain?->hostname, $destination, $channel);
+            $this->recordVisit($ip, $domain?->hostname, $destinationHost, $channel);
         }
 
         return $destination === null

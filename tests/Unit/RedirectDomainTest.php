@@ -7,6 +7,17 @@ use PHPUnit\Framework\TestCase;
 
 class RedirectDomainTest extends TestCase
 {
+    public function test_destination_preserves_query_and_exposes_hostname(): void
+    {
+        $destination = RedirectDomain::normalizeDestination(' Go.Example.com?ch=137394&ref=A%2BB ');
+
+        $this->assertSame('go.example.com?ch=137394&ref=A%2BB', $destination);
+        $this->assertSame('go.example.com', RedirectDomain::destinationHostname($destination));
+        $this->assertNull(RedirectDomain::normalizeDestination('https://go.example.com?ch=137394'));
+        $this->assertNull(RedirectDomain::normalizeDestination('go.example.com/path?ch=137394'));
+        $this->assertNull(RedirectDomain::normalizeDestination('go.example.com?ch=137394#fragment'));
+    }
+
     /** @dataProvider destinationCases */
     public function test_destination_follows_eligibility_and_boundary_weights(
         bool $eligible,

@@ -33,4 +33,22 @@ class RedirectDomain extends Model
 
         return [$this->original_domain, 'original'];
     }
+
+    public static function normalizeDestination(string $destination): ?string
+    {
+        $destination = trim($destination);
+        if (preg_match('/[\x00-\x20\x7f#\\\\]/', $destination)) {
+            return null;
+        }
+
+        [$host, $query] = array_pad(explode('?', $destination, 2), 2, null);
+        $host = self::normalizeHostname($host);
+
+        return $host === null ? null : $host.($query === null || $query === '' ? '' : '?'.$query);
+    }
+
+    public static function destinationHostname(string $destination): string
+    {
+        return explode('?', $destination, 2)[0];
+    }
 }

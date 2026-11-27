@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\RedirectDomain;
 use App\Services\RegistrableDomain;
+use App\Services\RedirectSettings;
 use App\Services\VisitorCountry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +12,7 @@ use Throwable;
 
 class RedirectController extends Controller
 {
-    public function __invoke(Request $request, VisitorCountry $visitorCountry)
+    public function __invoke(Request $request, VisitorCountry $visitorCountry, RedirectSettings $settings)
     {
         $ip = VisitorCountry::normalizeIp($request->ip());
         $requestHost = RedirectDomain::normalizeHostname($request->getHost());
@@ -19,7 +20,7 @@ class RedirectController extends Controller
         $domain = $hostname === null ? null : RedirectDomain::where('hostname', $hostname)->first();
         [$destination, $channel] = match (true) {
             $domain === null => ['google.com', null],
-            $domain->enabled => $domain->destination($visitorCountry->allowsBrazilSplit($ip)),
+            $domain->enabled => $domain->destination($this->allowsSplit($visitorCountry, $settings, $ip)),
             default => [null, null],
         };
         $destinationHost = $destination === null ? null : RedirectDomain::destinationHostname($destination);
@@ -35,6 +36,19 @@ class RedirectController extends Controller
         return $targetUrl === null
             ? response('Not Found', 404, ['Cache-Control' => 'no-store'])
             : redirect()->away($targetUrl, 302, ['Cache-Control' => 'no-store']);
+    }
+
+    private function allowsSplit(VisitorCountry $visitorCountry, RedirectSettings $settings, ?string $ip): bool
+    {
+        try {
+            $configured = $settings->load() ?? $settings->defaults();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
+        }
+
+        return $visitorCountry->allowsBrazilSplit($ip, $configured);
     }
 
     private function recordVisit(?string $ip, ?string $host, ?string $destination, ?string $channel, ?string $targetUrl): void

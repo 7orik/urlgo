@@ -9,6 +9,67 @@ use Tests\TestCase;
 
 class VisitorCountryTest extends TestCase
 {
+    /** @dataProvider configuredSourceCases */
+    public function test_configured_sources_determine_split_eligibility(
+        ?string $geo,
+        ?string $lite,
+        ?bool $maxRisk,
+        bool $allowed
+    ): void {
+        $service = $this->getMockBuilder(VisitorCountry::class)->onlyMethods(['localCountry'])->getMock();
+        $service->expects($geo === null ? $this->never() : $this->once())
+            ->method('localCountry')->willReturn($geo);
+
+        $rows = [];
+        $countryRow = [
+            'anonymous' => null, 'asn' => null, 'is_anonymous' => null,
+            'is_hosting' => null, 'is_anycast' => null,
+        ];
+        if ($lite !== null && $geo !== 'US') {
+            $rows[] = (object) ($countryRow + ['country_code' => $lite]);
+        }
+        if ($maxRisk !== null && $geo !== 'US' && $lite !== 'US') {
+            $rows[] = (object) array_replace($countryRow, [
+                'country_code' => 'BR',
+                'is_anonymous' => $maxRisk,
+                'is_hosting' => false,
+                'is_anycast' => false,
+                'anonymous' => '{"is_vpn":false,"is_proxy":false,"is_tor":false,"is_relay":false,"is_res_proxy":false}',
+            ]);
+        }
+        if ($rows) {
+            DB::shouldReceive('table->whereRaw->where->where->first')->times(count($rows))->andReturn(...$rows);
+        } else {
+            DB::shouldReceive('table')->never();
+        }
+        Http::fake();
+
+        $this->assertSame($allowed, $service->allowsBrazilSplit('8.8.8.8', [
+            'geolite2_enabled' => $geo !== null,
+            'lite_enabled' => $lite !== null,
+            'max_enabled' => $maxRisk !== null,
+            'lite_token' => 'lite-token',
+            'max_token' => 'max-token',
+        ]));
+        Http::assertNothingSent();
+    }
+
+    public static function configuredSourceCases(): array
+    {
+        return [
+            'all disabled' => [null, null, null, false],
+            'GeoLite2 alone' => ['BR', null, null, true],
+            'Lite alone' => [null, 'BR', null, true],
+            'both country sources agree' => ['BR', 'BR', null, true],
+            'GeoLite2 differs' => ['US', 'BR', null, false],
+            'Lite differs' => ['BR', 'US', null, false],
+            'Max alone passes risk' => [null, null, false, true],
+            'Max alone fails risk' => [null, null, true, false],
+            'all sources pass' => ['BR', 'BR', false, true],
+            'Max risk overrides two Brazilian sources' => ['BR', 'BR', true, false],
+        ];
+    }
+
     /** @dataProvider riskCases */
     public function test_brazil_split_uses_both_sources_and_checks_risk(
         ?string $localCountry,

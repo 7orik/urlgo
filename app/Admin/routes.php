@@ -24,4 +24,9 @@ Route::group([
     $router->get('redirect-visits', 'RedirectVisitController@index')
         ->middleware('admin.permission:check,visitor-ip-profiles');
 
+    $router->middleware('admin.permission:check,redirect-system-settings')->group(function (Router $router) {
+        $router->get('system-settings', 'SystemSettingsController@index');
+        $router->post('system-settings', 'SystemSettingsController@update');
+    });
+
 });

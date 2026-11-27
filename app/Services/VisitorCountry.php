@@ -28,10 +28,18 @@ class VisitorCountry
         return $profile['country_code'] ?? $this->localCountry($ip);
     }
 
-    public function allowsBrazilSplit(?string $ip): bool
+    public function allowsBrazilSplit(?string $ip, ?array $settings = null): bool
     {
         $ip = $this->publicIp($ip);
-        if ($ip === null || config('redirect.ipinfo_plan') !== 'max' || $this->localCountry($ip) !== 'BR') {
+        if ($ip === null) {
+            return false;
+        }
+
+        if ($settings !== null) {
+            return $this->passesEnabledSources($ip, $settings);
+        }
+
+        if (config('redirect.ipinfo_plan') !== 'max' || $this->localCountry($ip) !== 'BR') {
             return false;
         }
 
@@ -40,6 +48,31 @@ class VisitorCountry
             return ($this->liteFallbackProfile($ip)['country_code'] ?? null) === 'BR';
         }
 
+        return $this->passesMaxRisk($profile);
+    }
+
+    private function passesEnabledSources(string $ip, array $settings): bool
+    {
+        if ($settings['geolite2_enabled'] && $this->localCountry($ip) !== 'BR') {
+            return false;
+        }
+        if ($settings['lite_enabled']) {
+            [$lite] = $this->ipinfoProfile($ip, 'ipinfo_lite', $settings['lite_token']);
+            if (($lite['country_code'] ?? null) !== 'BR') {
+                return false;
+            }
+        }
+        if ($settings['max_enabled']) {
+            [$max] = $this->ipinfoProfile($ip, 'ipinfo_max', $settings['max_token']);
+
+            return $this->passesMaxRisk($max);
+        }
+
+        return $settings['geolite2_enabled'] || $settings['lite_enabled'];
+    }
+
+    private function passesMaxRisk(?array $profile): bool
+    {
         if (($profile['country_code'] ?? null) !== 'BR') {
             return false;
         }

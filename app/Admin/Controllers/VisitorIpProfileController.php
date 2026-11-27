@@ -2,27 +2,23 @@
 
 namespace App\Admin\Controllers;
 
-use App\Models\RedirectVisit;
 use App\Models\VisitorIpProfile;
 use App\Services\VisitorCountry;
 use Dcat\Admin\Grid;
-use Dcat\Admin\Layout\Content;
+use Dcat\Admin\Http\Controllers\AdminController;
 use Illuminate\Support\Facades\DB;
 
-class VisitorIpProfileController
+class VisitorIpProfileController extends AdminController
 {
+    protected $title = '访客 IP 识别';
+
     private const SOURCES = [
         'ipinfo_lite' => 'IPinfo Lite',
         'ipinfo_max' => 'IPinfo Max',
         'geolite2' => 'GeoLite2',
     ];
 
-    public function index(Content $content)
-    {
-        return $content->header('访客 IP 识别')->body($this->grid());
-    }
-
-    private function grid(): Grid
+    protected function grid(): Grid
     {
         $sources = self::SOURCES;
 
@@ -52,53 +48,23 @@ class VisitorIpProfileController
                 return view('admin.visitor-ip-profile-details', ['profile' => $this]);
             });
 
-            $this->configureReadOnlyGrid($grid);
+            $grid->filter(function (Grid\Filter $filter) use ($sources) {
+                $filter->panel();
+                $filter->where('ip', function ($query) {
+                    $ip = is_string($this->input) ? VisitorCountry::normalizeIp(trim($this->input)) : null;
+                    $query->whereRaw('ip_address = INET6_ATON(?)', [$ip]);
+                }, 'IP 地址')->width(200);
+                $filter->equal('source', '来源')->select($sources)->width(200);
+                $filter->where('country', function ($query) {
+                    $country = is_string($this->input) ? strtoupper(trim($this->input)) : null;
+                    $query->whereRaw('country_code = ?', [$country]);
+                }, '国家代码')->width(200);
+            });
+            $grid->expandFilter();
+            $grid->paginate(50);
+            $grid->disableCreateButton();
+            $grid->disableActions();
+            $grid->disableRowSelector();
         });
-    }
-
-    public function redirects(Content $content)
-    {
-        $grid = Grid::make(new RedirectVisit(), function (Grid $grid) {
-            $grid->model()->select(['id', 'entry_hostname', 'hostname', 'channel', 'redirected_at'])
-                ->selectRaw('INET6_NTOA(ip_address) AS ip')->orderByDesc('id');
-
-            $grid->column('ip', 'IP 地址')->display(fn ($ip) => e($ip ?? '—'));
-            $grid->column('entry_hostname', '入口域名')->display(fn ($hostname) => e($hostname ?? '—'));
-            $grid->column('hostname', '跳转目标域名');
-            $grid->column('channel', '渠道')->display(fn ($channel) => ['original' => '原域名', 'split' => '分流域名'][$channel] ?? '—');
-            $grid->column('redirected_at', '跳转时间');
-
-            $this->configureReadOnlyGrid($grid, true);
-        });
-
-        return $content->header('跳转明细')->body($grid);
-    }
-
-    private function configureReadOnlyGrid(Grid $grid, bool $showVisitFilters = false): void
-    {
-        $grid->filter(function (Grid\Filter $filter) use ($showVisitFilters) {
-            $filter->panel();
-            $filter->where('ip', function ($query) {
-                $ip = is_string($this->input) ? VisitorCountry::normalizeIp(trim($this->input)) : null;
-                $query->whereRaw('ip_address = INET6_ATON(?)', [$ip]);
-            }, 'IP 地址')->width(120);
-            if ($showVisitFilters) {
-                $filter->equal('entry_hostname', '入口域名')->width(120);
-                $filter->equal('hostname', '跳转目标域名')->width(120);
-
-                return;
-            }
-
-            $filter->equal('source', '来源')->select(self::SOURCES);
-            $filter->where('country', function ($query) {
-                $country = is_string($this->input) ? strtoupper(trim($this->input)) : null;
-                $query->whereRaw('country_code = ?', [$country]);
-            }, '国家代码');
-        });
-        $grid->expandFilter();
-        $grid->paginate(50);
-        $grid->disableCreateButton();
-        $grid->disableActions();
-        $grid->disableRowSelector();
     }
 }

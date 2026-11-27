@@ -2,35 +2,25 @@
 
 namespace App\Admin\Controllers;
 
-use App\Admin\Metrics\Examples;
 use App\Http\Controllers\Controller;
-use Dcat\Admin\Http\Controllers\Dashboard;
-use Dcat\Admin\Layout\Column;
+use App\Services\RedirectTrafficSummary;
+use Dcat\Admin\Admin;
 use Dcat\Admin\Layout\Content;
-use Dcat\Admin\Layout\Row;
 
 class HomeController extends Controller
 {
-    public function index(Content $content)
+    public function index(Content $content, RedirectTrafficSummary $traffic)
     {
-        return $content
-            ->header('Dashboard')
-            ->description('Description...')
-            ->body(function (Row $row) {
-                $row->column(6, function (Column $column) {
-                    $column->row(Dashboard::title());
-                    $column->row(new Examples\Tickets());
-                });
+        $content->header('首页');
 
-                $row->column(6, function (Column $column) {
-                    $column->row(function (Row $row) {
-                        $row->column(6, new Examples\NewUsers());
-                        $row->column(6, new Examples\NewDevices());
-                    });
+        $user = Admin::user();
+        if ($user !== null && ($user->isAdministrator() || !$user->cannot('redirect-reports'))) {
+            $today = today();
+            $rows = $traffic->daily($today->copy()->subDays(6), $today->copy()->addDay());
 
-                    $column->row(new Examples\Sessions());
-                    $column->row(new Examples\ProductOrders());
-                });
-            });
+            $content->body(view('admin.redirect-dashboard', compact('rows')));
+        }
+
+        return $content;
     }
 }

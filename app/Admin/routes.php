@@ -21,5 +21,7 @@ Route::group([
         ->middleware('admin.permission:check,redirect-reports');
     $router->get('visitor-ip-profiles', 'VisitorIpProfileController@index')
         ->middleware('admin.permission:check,visitor-ip-profiles');
+    $router->get('redirect-visits', 'VisitorIpProfileController@redirects')
+        ->middleware('admin.permission:check,visitor-ip-profiles');
 
 });

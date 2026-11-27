@@ -2,66 +2,103 @@
 
 namespace App\Admin\Controllers;
 
+use App\Models\RedirectVisit;
+use App\Models\VisitorIpProfile;
+use App\Services\VisitorCountry;
+use Dcat\Admin\Grid;
 use Dcat\Admin\Layout\Content;
-use Illuminate\Database\Query\Builder;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 
 class VisitorIpProfileController
 {
-    public function index(Request $request, Content $content)
-    {
-        $filters = $this->filters($request);
-        $input = $filters['input'];
-        $profiles = $filters['error'] === '' ? $this->matchingProfiles($input)
-            ->selectRaw('visitor_ip_profiles.*, INET6_NTOA(ip_address) AS ip')
-            ->addSelect(['latest_destination' => DB::table('redirect_visit_logs')
-                ->select('hostname')->whereColumn('ip_address', 'visitor_ip_profiles.ip_address')
-                ->orderByDesc('id')->limit(1)])
-            ->when($input['ip'] ?? null, fn (Builder $query, $ip) => $query->whereRaw('ip_address = INET6_ATON(?)', [$ip]))
-            ->orderByDesc('resolved_at')->orderBy('ip_address')->orderBy('source')
-            ->paginate(50)->appends($input) : null;
+    private const SOURCES = [
+        'ipinfo_lite' => 'IPinfo Lite',
+        'ipinfo_max' => 'IPinfo Max',
+        'geolite2' => 'GeoLite2',
+    ];
 
-        return $content->header('访客 IP 识别')->body(view('admin.visitor-ip-profiles', $filters + compact('profiles')));
+    public function index(Content $content)
+    {
+        return $content->header('访客 IP 识别')->body($this->grid());
     }
 
-    public function redirects(Request $request, Content $content)
+    private function grid(): Grid
     {
-        $filters = $this->filters($request);
-        $input = $filters['input'];
-        $visits = $filters['error'] === '' ? DB::table('redirect_visit_logs')
-            ->select('entry_hostname', 'hostname', 'channel', 'redirected_at')
-            ->selectRaw('INET6_NTOA(ip_address) AS ip')
-            ->when($input['ip'] ?? null, fn (Builder $query, $ip) => $query->whereRaw('ip_address = INET6_ATON(?)', [$ip]))
-            ->when(!empty($input['source']) || !empty($input['country']), fn (Builder $query) => $query->addWhereExistsQuery(
-                $this->matchingProfiles($input)->selectRaw('1')
-                    ->whereColumn('visitor_ip_profiles.ip_address', 'redirect_visit_logs.ip_address')
-            ))
-            ->orderByDesc('id')
-            ->paginate(50)->appends($input) : null;
+        $sources = self::SOURCES;
 
-        return $content->header('跳转明细')->body(view('admin.redirect-visits', $filters + compact('visits')));
+        return Grid::make(new VisitorIpProfile(), function (Grid $grid) use ($sources) {
+            $grid->model()->select([
+                'source', 'country_code', 'hostname', 'target_url', 'resolved_at', 'expires_at',
+                'geo', 'asn', 'mobile', 'anonymous', 'place',
+                'is_place', 'is_anonymous', 'is_anycast', 'is_hosting', 'is_mobile', 'is_satellite',
+            ])->selectRaw("INET6_NTOA(ip_address) AS ip, CONCAT(HEX(ip_address), '-', source) AS profile_key")
+                ->addSelect(['latest_destination' => DB::table('redirect_visit_logs')
+                    ->select('hostname')->whereColumn('ip_address', 'visitor_ip_profiles.ip_address')
+                    ->orderByDesc('id')->limit(1)])
+                ->orderByDesc('resolved_at')->orderBy('ip_address')->orderBy('source');
+
+            $grid->column('ip', 'IP 地址')->link(fn ($ip) => admin_url('redirect-visits').'?'.http_build_query(['ip' => $ip]), '_self');
+            $grid->column('source', '来源')->using($sources);
+            $grid->column('country_code', '国家');
+            $grid->column('hostname', 'IP 主机名')->display(fn ($hostname) => e($hostname ?? '—'));
+            $grid->column('target_url', '最近跳转到')->display(function ($url) {
+                return '<span class="text-break">'.e($url ?? $this->latest_destination ?? '—').'</span>';
+            });
+            $grid->column('resolved_at', '查询时间');
+            $grid->column('expires_at', '失效时间');
+            $grid->column('details', '详情')->expand(function ($expand) {
+                $expand->button('查看详情');
+
+                return view('admin.visitor-ip-profile-details', ['profile' => $this]);
+            });
+
+            $this->configureReadOnlyGrid($grid);
+        });
     }
 
-    private function filters(Request $request): array
+    public function redirects(Content $content)
     {
-        $sources = ['ipinfo_lite' => 'IPinfo Lite', 'ipinfo_max' => 'IPinfo Max', 'geolite2' => 'GeoLite2'];
-        $input = $request->only(['ip', 'source', 'country']);
-        $validator = Validator::make($input, [
-            'ip' => 'nullable|ip',
-            'source' => 'nullable|in:'.implode(',', array_keys($sources)),
-            'country' => ['nullable', 'string', 'regex:/^[a-zA-Z]{2}$/D'],
-        ]);
-        $error = $validator->errors()->first();
+        $grid = Grid::make(new RedirectVisit(), function (Grid $grid) {
+            $grid->model()->select(['id', 'entry_hostname', 'hostname', 'channel', 'redirected_at'])
+                ->selectRaw('INET6_NTOA(ip_address) AS ip')->orderByDesc('id');
 
-        return compact('sources', 'input', 'error');
+            $grid->column('ip', 'IP 地址')->display(fn ($ip) => e($ip ?? '—'));
+            $grid->column('entry_hostname', '入口域名')->display(fn ($hostname) => e($hostname ?? '—'));
+            $grid->column('hostname', '跳转目标域名');
+            $grid->column('channel', '渠道')->display(fn ($channel) => ['original' => '原域名', 'split' => '分流域名'][$channel] ?? '—');
+            $grid->column('redirected_at', '跳转时间');
+
+            $this->configureReadOnlyGrid($grid, true);
+        });
+
+        return $content->header('跳转明细')->body($grid);
     }
 
-    private function matchingProfiles(array $input): Builder
+    private function configureReadOnlyGrid(Grid $grid, bool $showVisitFilters = false): void
     {
-        return DB::table('visitor_ip_profiles')
-            ->when($input['source'] ?? null, fn (Builder $query, $source) => $query->where('source', $source))
-            ->when($input['country'] ?? null, fn (Builder $query, $country) => $query->where('country_code', strtoupper($country)));
+        $grid->filter(function (Grid\Filter $filter) use ($showVisitFilters) {
+            $filter->panel();
+            $filter->where('ip', function ($query) {
+                $ip = is_string($this->input) ? VisitorCountry::normalizeIp(trim($this->input)) : null;
+                $query->whereRaw('ip_address = INET6_ATON(?)', [$ip]);
+            }, 'IP 地址')->width(120);
+            if ($showVisitFilters) {
+                $filter->equal('entry_hostname', '入口域名')->width(120);
+                $filter->equal('hostname', '跳转目标域名')->width(120);
+
+                return;
+            }
+
+            $filter->equal('source', '来源')->select(self::SOURCES);
+            $filter->where('country', function ($query) {
+                $country = is_string($this->input) ? strtoupper(trim($this->input)) : null;
+                $query->whereRaw('country_code = ?', [$country]);
+            }, '国家代码');
+        });
+        $grid->expandFilter();
+        $grid->paginate(50);
+        $grid->disableCreateButton();
+        $grid->disableActions();
+        $grid->disableRowSelector();
     }
 }

@@ -31,7 +31,7 @@ class VisitorIpProfileController extends AdminController
                 ->addSelect(['latest_destination' => DB::table('redirect_visit_logs')
                     ->select('hostname')->whereColumn('ip_address', 'visitor_ip_profiles.ip_address')
                     ->orderByDesc('id')->limit(1)])
-                ->orderByDesc('resolved_at')->orderBy('ip_address')->orderBy('source');
+                ->orderBy('resolved_at', 'desc')->orderBy('ip_address')->orderBy('source');
 
             $grid->column('ip', 'IP 地址')->link(fn ($ip) => admin_url('redirect-visits').'?'.http_build_query(['ip' => $ip]), '_self');
             $grid->column('source', '来源')->using($sources);
